@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="en">
+  
+<head>
+<meta charset="UTF-8">
+<title>Pinball DFA!</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background:#0a0a1a;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    height: 100vh;
+    font-family: 'Courier New', monospace;
+    color: #00ffcc;
+  }
+  h1 {
+    font-size: 1.4rem;
+    letter-spacing: 6px;
+    color:#ff00ff;
+    text-shadow: 0 0 12px #ff00ff;
+    margin-bottom: 8px;
+  }
+  #hud {
+    display: flex;
+    gap:40px;
+    margin-bottom: 8px;
+    font-size: 0.85rem;
+    letter-spacing: 2px;
+  }
+  #hud span { color: #ffff00; text-shadow: 0 0 6px #ffff00; }
+  canvas {
+    border: 2px solid #00ffcc;
+    box-shadow: 0 0 20px #00ffcc55, 0 0 40px #00ffcc22;
+    background: #050510;
+  }
+  #info {
+    margin-top: 8px;
+    font-size: 0.7rem;
+    color: #555;
+    letter-spacing: 2px;
+  }
+  #state-display {
+    margin-top: 4px;
+    font-size: 0.75rem;
+    letter-spacing: 3px;
+  }
+  .accept { color: #00ff88; text-shadow: 0 0 8px #00ff88; }
+  .reject { color: #ff3333; text-shadow: 0 0 8px #ff3333; }
+</style>
+</head>
+
+<body>
+<h1>★ PINBALL DFA ★</h1>
+<div id="hud">
+  SCORE: <span id="score">0</span> &nbsp;&nbsp; STATE: <span id="state-label">LAUNCH</span>
+</div>
+<canvas id="c" width="380" height="560"></canvas>
+<div id="state-display"><span id="accept-label" class="accept">● ACCEPT</span></div>
+<div id="info">CLICK TO LAUNCH &nbsp;|&nbsp; SPACE TO FLIP</div>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+
+// dfa
+const STATES= { LAUNCH:'LAUNCH', FREE_PLAY:'FREE_PLAY', BUMPER_HIT:'BUMPER_HIT', FLIPPER_SAVE:'FLIPPER_SAVE', LOST_BALL:'LOST_BALL' };
+const ACCEPT = new Set([STATES.FREE_PLAY, STATES.BUMPER_HIT, STATES.FLIPPER_SAVE]);
+const DELTA = {
+
+  LAUNCH:       { ball_launched: 'FREE_PLAY' },
+  FREE_PLAY:    { bumper_contact: 'BUMPER_HIT', flipper_activate: 'FLIPPER_SAVE', wall_bounce: 'FREE_PLAY', out_of_bounds: 'LOST_BALL' },
+  BUMPER_HIT:   { bumper_contact: 'BUMPER_HIT', flipper_activate: 'FLIPPER_SAVE', wall_bounce: 'FREE_PLAY', out_of_bounds: 'LOST_BALL' },
+  FLIPPER_SAVE: { bumper_contact: 'BUMPER_HIT', flipper_activate: 'FLIPPER_SAVE', wall_bounce: 'FREE_PLAY', out_of_bounds: 'LOST_BALL' },
+  LOST_BALL:    {}
+};
+let dfaState = STATES.LAUNCH;
+function transition(input) {
+  const next = DELTA[dfaState]?.[input];
+  if (next) dfaState = next;
+  updateHUD();
+}
+function updateHUD() {
+  document.getElementById('state-label').textContent = dfaState;
+  const al = document.getElementById('accept-label');
+  if (dfaState === STATES.LOST_BALL) { al.textContent = '● REJECT — LOST BALL'; al.className = 'reject'; }
+  else if (dfaState === STATES.LAUNCH) { al.textContent = '● START STATE'; al.className = ''; al.style.color='#aaa'; }
+  else { al.textContent = '● ACCEPT'; al.className = 'accept'; }
+}
+
+// games states
+let score = 0;
+let ball = null;
+let launched = false;
+let gameOver = false;
+let flipActive = false;
+let popups = [];
+
+// Flipper config
+const FL_LEN = 105;
+const FL_Y = H - 70;
+const FL_LX = 40;  // left pivot x
+const FL_RX = W - 40; // right pivot x
+const FL_REST_ANGLE_L = 0.5;    // rest angle (down)
+const FL_ACTIVE_ANGLE_L = -0.5; // flipped (up)
+const FL_REST_ANGLE_R = Math.PI - 0.5;
+const FL_ACTIVE_ANGLE_R = Math.PI + 0.5;
+
+let flipAngleL = FL_REST_ANGLE_L;
+let flipAngleR = FL_REST_ANGLE_R;
+
+// Bumpers
+const bumpers = [
+  { x: 110, y: 180, r: 22 },
+  { x: 270, y: 160, r: 22 },
+  { x: 190, y: 260, r: 22 },
+];
+
+function resetBall() {
+  ball = { x: FL_LX + 10, y: FL_Y - 14, vx: 0, vy: 0, r: 10 };
+  launched = false;
+  gameOver = false;
+  dfaState = STATES.LAUNCH;
+  score = 0;
+
+  document.getElementById('score').textContent = 0;
+
+  popups = [];
+  flipActive = false;
+  updateHUD();
+}
+resetBall();
+
+//input
+canvas.addEventListener('click', () => {
+  if (gameOver) { resetBall(); return; }
+  if (!launched) 
+  {
+    launched = true;
+
+    ball.vx = (Math.random() * 6) - 3;
+    ball.vy = -12 - Math.random() * 3;
+
+    transition('ball_launched');
+  }
+});
+document.addEventListener('keydown', e => {
+  if (e.code === 'Space') {
+    e.preventDefault();
+    if (gameOver) { resetBall(); return; }
+    if (!launched){
+      launched = true;
+      ball.vx = (Math.random() * 6) - 3;
+      ball.vy = -12 - Math.random() * 3;
+      transition('ball_launched');
+      return;
+    }
+
+    if (!flipActive) {
+      flipActive = true;
+      transition('flipper_activate');
+    }
+  }
+});
+document.addEventListener('keyup',e => {
+  if (e.code ==='Space') flipActive = false;
+});
+
+// physics
+const MAX_SPEED = 16;
+function clampSpeed() {
+  const sp = Math.hypot(ball.vx, ball.vy);
+  if (sp > MAX_SPEED) { ball.vx = ball.vx/sp*MAX_SPEED; ball.vy = ball.vy/sp*MAX_SPEED; }
+}
+
+function getFlipper(side) {
+  //Returns {x1,y1,x2,y2} endpoints
+  if (side === 'L') {
+    const a = flipActive ? FL_ACTIVE_ANGLE_L : FL_REST_ANGLE_L;
+    return { x1: FL_LX, y1: FL_Y, x2: FL_LX + Math.cos(a)*FL_LEN, y2: FL_Y + Math.sin(a)*FL_LEN };
+  } else {
+    const a = flipActive ? FL_ACTIVE_ANGLE_R : FL_REST_ANGLE_R;
+    return { x1: FL_RX, y1: FL_Y, x2: FL_RX + Math.cos(a)*FL_LEN, y2: FL_Y + Math.sin(a)*FL_LEN };
+  }
+}
+
+function segCircle(x1,y1,x2,y2,cx,cy,r) {
+  //Returns closest point on segment to circle center
+  const dx=x2-x1, dy=y2-y1;
+  const len2 = dx*dx+dy*dy;
+  let t = ((cx-x1)*dx+(cy-y1)*dy)/len2;
+  t = Math.max(0,Math.min(1,t));
+  const px=x1+t*dx, py=y1+t*dy;
+  const d = Math.hypot(cx-px,cy-py);
+  return { d, px, py };
+}
+
+function update() {
+  if (!launched || gameOver) return;
+
+  ball.vy += 0.28; // gravity
+  ball.x += ball.vx;
+  ball.y += ball.vy;
+  clampSpeed();
+
+  // Wall bounces
+  if (ball.x - ball.r < 0){ ball.x = ball.r; ball.vx = Math.abs(ball.vx); transition('wall_bounce'); }
+  if (ball.x + ball.r > W) { ball.x = W - ball.r; ball.vx = -Math.abs(ball.vx); transition('wall_bounce'); }
+  if (ball.y - ball.r < 0) { ball.y = ball.r; ball.vy = Math.abs(ball.vy); transition('wall_bounce'); }
+
+  // Lost ball
+  if (ball.y > H + 20) {
+    gameOver = true;
+    transition('out_of_bounds');
+    return;
+  }
+
+  // Bumpers
+  for (const b of bumpers) {
+    const d = Math.hypot(ball.x-b.x, ball.y-b.y);
+    if (d < ball.r + b.r) {
+      const nx=(ball.x-b.x)/d, ny=(ball.y-b.y)/d;
+      const overlap = ball.r+b.r-d;
+      ball.x += nx*overlap; ball.y += ny*overlap;
+      const dot = ball.vx*nx+ball.vy*ny;
+      ball.vx = (ball.vx - 2*dot*nx)* (1.3 + Math.random() * 0.4);
+      ball.vy = (ball.vy - 2*dot*ny)* (1.3 + Math.random() * 0.4);
+      clampSpeed();
+      score += 100;
+      document.getElementById('score').textContent = score;
+      popups.push({ x:b.x, y:b.y-b.r-8, text:'+100', life:40, b });
+      transition('bumper_contact');
+      b.lit = 8;
+    }
+    if (b.lit > 0) b.lit--;
+  }
+
+  // Flippers
+  for (const side of ['L','R']) {
+    const f = getFlipper(side);
+    const { d, px, py } = segCircle(f.x1,f.y1,f.x2,f.y2,ball.x,ball.y,ball.r);
+    if (d < ball.r) {
+      const nx=(ball.x-px)/Math.max(d,0.001), ny=(ball.y-py)/Math.max(d,0.001);
+      ball.x = px + nx*ball.r;
+      ball.y = py + ny*ball.r;
+      const dot = ball.vx*nx + ball.vy*ny;
+      ball.vx -= 2*dot*nx;
+      ball.vy -= 2*dot*ny;
+      if (flipActive) {
+        const launchAngle = side === 'L' ? FL_ACTIVE_ANGLE_L - Math.PI/2 : FL_ACTIVE_ANGLE_R + Math.PI/2;
+        ball.vx = Math.cos(launchAngle) * 16;
+        ball.vy = Math.sin(launchAngle) * 16;
+      }
+      clampSpeed();
+    }
+  }
+}
+
+function drawFlipper(f, active) {
+  ctx.save();
+  ctx.strokeStyle = active ? '#ffff00' : '#00ffcc';
+  ctx.shadowColor = active ? '#ffff00' : '#00ffcc';
+  ctx.shadowBlur = active ? 14 : 8;
+  ctx.lineWidth = 7;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(f.x1, f.y1);
+  ctx.lineTo(f.x2, f.y2);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawBumper(b) {
+  const lit = b.lit > 0;
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(b.x, b.y, b.r, 0, Math.PI*2);
+  ctx.fillStyle = lit ? '#ff00ff' : '#330033';
+  ctx.shadowColor = lit ? '#ff00ff' : '#ff00ff88';
+  ctx.shadowBlur = lit ? 20 : 8;
+  ctx.fill();
+  ctx.strokeStyle = '#ff00ff';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawBall() {
+  ctx.save();
+  const grad = ctx.createRadialGradient(ball.x-3, ball.y-3, 1, ball.x, ball.y, ball.r);
+  grad.addColorStop(0, '#ffffff');
+  grad.addColorStop(1, '#aaddff');
+  ctx.beginPath();
+  ctx.arc(ball.x, ball.y, ball.r, 0, Math.PI*2);
+  ctx.fillStyle = grad;
+  ctx.shadowColor = '#aaddff';
+  ctx.shadowBlur = 12;
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawGuides() {
+  ctx.save();
+  ctx.strokeStyle = '#112233';
+  ctx.lineWidth = 1;
+  //bottom walls leading to gutters
+  //inline and outlime
+  ctx.beginPath();
+  ctx.moveTo(0, H-110); ctx.lineTo(FL_LX, FL_Y);
+  ctx.moveTo(W, H-110); ctx.lineTo(FL_RX, FL_Y);
+  ctx.strokeStyle = '#1a3344';
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawGrid() {
+  ctx.save();
+  ctx.strokeStyle = '#0a0a22';
+  ctx.lineWidth = 1;
+  for (let x=0; x<W; x+=40) { ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,H); ctx.stroke(); }
+  for (let y=0; y<H; y+=40) { ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(W,y); ctx.stroke(); }
+  ctx.restore();
+}
+
+function drawGameOver() {
+  ctx.save();
+  ctx.fillStyle = 'rgba(0,0,0,0.65)';
+  ctx.fillRect(0, H/2-60, W, 120);
+  ctx.font = 'bold 32px Courier New';
+  ctx.fillStyle = '#ff3333';
+  ctx.shadowColor = '#ff3333';
+  ctx.shadowBlur = 20;
+  ctx.textAlign = 'center';
+  ctx.fillText('LOST BALL', W/2, H/2-10);
+  ctx.font = '14px Courier New';
+  ctx.fillStyle = '#aaa';
+  ctx.shadowBlur = 0;
+  ctx.fillText('CLICK OR SPACE TO RESTART', W/2, H/2+24);
+  ctx.restore();
+}
+
+function drawPopups() {
+  for (let i = popups.length-1; i>=0; i--) {
+    const p = popups[i];
+    ctx.save();
+    ctx.globalAlpha = p.life/40;
+
+    ctx.font = 'bold 14px Courier New';
+    ctx.fillStyle = '#ffff00';
+    ctx.textAlign = 'center';
+    ctx.shadowColor = '#ffff00';
+    ctx.shadowBlur = 8;
+    ctx.fillText(p.text, p.x, p.y - (40-p.life)*0.7);
+    ctx.restore();
+    p.life--;
+    if (p.life <= 0) popups.splice(i,1);
+  }
+}
+
+function draw() {
+  ctx.clearRect(0,0,W,H);
+  drawGrid();
+  drawGuides();
+  bumpers.forEach(drawBumper);
+  drawFlipper(getFlipper('L'), flipActive);
+  drawFlipper(getFlipper('R'), flipActive);
+  drawBall();
+  drawPopups();
+
+  if (gameOver) drawGameOver();
+}
+
+function loop() 
+{
+  update();
+  draw();
+  requestAnimationFrame(loop);
+}
+loop();
+</script>
+</body>
+</html>
